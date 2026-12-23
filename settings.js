@@ -1,4 +1,3 @@
-js
 window.PLAN_SETTINGS = {
   sheetUrl: [
     "https://docs.google.com/spreadsheets/d/e/2PACX-1vSZru0sYYbCjQ9coEpeF3oT3M7kq8Trmb8e5GMZTKJzG9mINSmbnebFjyvVOcxOXg/pub?gid=435156756&single=true&output=csv",
