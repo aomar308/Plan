@@ -6,6 +6,9 @@ window.PLAN_SETTINGS = {
   ],
   passcode: "",
   ownerPasscode: "1100",
-  zoneTargets: { Giza: 12, Alex: 10, Cairo: 22, Upper: 38, Delta: 33, Canal: 12 },
+  zoneTargets: {
+    "2026-Q4": { Giza: 12, Alex: 10, Cairo: 22, Upper: 38, Delta: 33, Canal: 12 },
+    "2027-Q1": { Giza: 13, Alex: 10, Cairo: 25, Upper: 38, Delta: 32, Canal: 12 }
+  },
   weekStart: 5
 };
