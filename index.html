@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
-<title>Q4 measurements plan</title>
+<title>Measurements plan</title>
 <style>
   :root{
     --bg:#EEF1F4; --card:#FFFFFF; --ink:#14202B; --muted:#5A6774; --line:#D3DAE1; --soft:#E4EAF0;
@@ -173,6 +173,8 @@
   .pilllabel{flex:none; align-self:center; padding:0 4px 0 10px; font-size:13px; font-weight:600; color:var(--muted)}
   .leftlist .at{display:block; font-size:13px; color:var(--muted)}
   .locs{margin:8px 0 0; font-size:15px}
+  .bar-actions{display:flex; gap:8px; align-items:center}
+  .qsel{min-height:44px; padding:0 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); font:inherit; font-weight:600}
 </style>
 </head>
 <body>
@@ -199,10 +201,13 @@
 <header>
   <div class="bar">
     <div>
-      <h1 id="title">Q4 measurements plan</h1>
+      <h1 id="title">Measurements plan</h1>
       <p id="status" role="status" aria-live="polite">Loading…</p>
     </div>
-    <button class="btn" id="refresh" type="button">Refresh</button>
+    <div class="bar-actions">
+      <select id="quarter" class="qsel" aria-label="Quarter" hidden></select>
+      <button class="btn" id="refresh" type="button">Refresh</button>
+    </div>
   </div>
   <nav id="tabs" class="tabs" role="tablist" aria-label="Sections"></nav>
   <nav id="pills" aria-label="Teams"></nav>
@@ -223,8 +228,8 @@
    this page with a newer version without losing them.
    ============================================================ */
 const DEFAULTS = {
-  title: "Q4 measurements plan",
-  sheetUrl: "",
+  title: "Measurements plan",
+  sheetUrl: "",   // one Google Sheet link, or several in a list: ["link for Q4", "link for Q1"]
   passcode: "",
   ownerPasscode: "",
   zoneTargets: { Giza: 12, Alex: 10, Cairo: 22, Upper: 38, Delta: 33, Canal: 12 },
@@ -254,7 +259,8 @@ function sampleCSV(){
 'use strict';
 const C = CONFIG, ALL = '*';
 const $ = s => document.querySelector(s);
-const preview = !C.sheetUrl;
+const urls = [].concat(C.sheetUrl || []).filter(Boolean);
+const preview = urls.length === 0;
 const REGION = {Alex:'Alexandria', Upper:'Upper Egypt'};
 
 const LS = {
@@ -326,7 +332,7 @@ function parseCrew(text, teamMap, fix){
   });
   return out;
 }
-function planFromCSV(text){
+function planFromCSV(text, last0){
   const grid = parseCSV(text).filter(r => r.some(c => c.trim() !== ''));
   if(grid.length < 2) throw new Error('The sheet is empty');
   const head = grid[0].map(h => h.trim()), di = C.dateColumn;
@@ -344,25 +350,56 @@ function planFromCSV(text){
   });
   if(!rows.length) throw new Error('No dates were found in the date column');
   rows.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  let last = {}; const people = [];
+  let last = last0 || {}; const people = [];
   const days = rows.map(r => {
     const crew = ri >= 0 ? Object.assign({}, last, parseCrew(r.roster, teamMap, fix)) : {}; // a blank roster cell = same people as the day before
     last = crew;
     Object.values(crew).forEach(arr => arr.forEach(n => { if(!people.includes(n)) people.push(n); }));
     return {key:r.key, cells:r.cells, crew};
   });
-  return {teams: cols.map(c => c.h), days, people};
+  return {teams: cols.map(c => c.h), days, people, lastCrew: last};
+}
+function mergePlans(parts){
+  const teams = [], byKey = {};
+  parts.forEach(p => {
+    p.teams.forEach(t => { if(!teams.includes(t)) teams.push(t); });
+    p.days.forEach(d => {
+      const e = byKey[d.key];
+      if(!e) byKey[d.key] = {key: d.key, cells: Object.assign({}, d.cells), crew: Object.assign({}, d.crew)};
+      else { Object.keys(d.cells).forEach(t => { if(d.cells[t]) e.cells[t] = d.cells[t]; }); Object.assign(e.crew, d.crew); }
+    });
+  });
+  const days = Object.keys(byKey).sort().map(k => byKey[k]), people = [];
+  days.forEach(d => { teams.forEach(t => { if(!(t in d.cells)) d.cells[t] = ''; }); Object.values(d.crew).forEach(a => a.forEach(n => { if(!people.includes(n)) people.push(n); })); });
+  return {teams, days, people};
 }
 async function fetchPlan(){
   if(preview) return planFromCSV(sampleCSV());
-  const u = C.sheetUrl + (C.sheetUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
-  const res = await fetch(u, {cache:'no-store'});
-  if(!res.ok) throw new Error('The sheet answered with HTTP ' + res.status);
-  return planFromCSV(await res.text());
+  const texts = await Promise.all(urls.map(async url => {
+    const u = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+    const res = await fetch(u, {cache:'no-store'});
+    if(!res.ok) throw new Error('The sheet answered with HTTP ' + res.status);
+    return res.text();
+  }));
+  let last = {};                       // list the links oldest first, so a blank roster at the start of a quarter continues the previous one
+  return mergePlans(texts.map(tx => { const p = planFromCSV(tx, last); last = p.lastCrew; return p; }));
+}
+
+/* ---------- quarters (the plan is split by calendar quarter) ---------- */
+const qid = k => k.slice(0, 4) + '-Q' + (Math.floor((+k.slice(5, 7) - 1) / 3) + 1);
+const qLabel = id => 'Q' + id.slice(-1) + ' ' + id.slice(0, 4);
+function quartersOf(f){
+  const map = new Map();
+  f.days.forEach(d => { const id = qid(d.key); if(!map.has(id)) map.set(id, []); map.get(id).push(d); });
+  return [...map].filter(([, days]) => days.some(d => f.teams.some(t => d.cells[t]))).map(([id, days]) => {   // ignore quarters that are only blank rows
+    const people = []; days.forEach(d => Object.values(d.crew).forEach(a => a.forEach(n => { if(!people.includes(n)) people.push(n); })));
+    return {id, days, teams: f.teams, people, fetchedAt: f.fetchedAt};
+  });
 }
 
 /* ---------- change tracking (per team and per person, by date) ---------- */
 const SEP = '\u241E';
+const seenKey = k => 'seen2:' + data.id + ':' + k;
 const crewText = (d, t) => (d.crew && d.crew[t]) ? d.crew[t].join(' + ') : '';
 const teamOf = (d, name) => data.teams.find(t => d.crew && d.crew[t] && d.crew[t].includes(name)) || '';
 const sigTeam = (d, t) => { const c = d.cells[t] || '', m = crewText(d, t); return (c || m) ? c + SEP + m : ''; };
@@ -371,21 +408,21 @@ const sigFor = k => k.startsWith('p:') ? d => sigPerson(d, k.slice(2)) : d => si
 const trackKeys = () => [...data.teams, ...(data.people || []).map(p => 'p:' + p)];
 function snapshot(k){
   const f = sigFor(k), s = {}; data.days.forEach(d => s[d.key] = f(d));
-  LS.set('seen2:' + k, s);
+  LS.set(seenKey(k), s);
 }
 function seedSnapshots(){
   trackKeys().forEach((k, i) => {
-    if(LS.get('seen2:' + k, null)) return;
+    if(LS.get(seenKey(k), null)) return;
     snapshot(k);
     if(preview && i === 0){ // preview only: pretend one upcoming day was different, so the highlight can be seen
-      const s = LS.get('seen2:' + k, {}), today = todayKey();
+      const s = LS.get(seenKey(k), {}), today = todayKey();
       const d = data.days.find(x => x.key > today && x.cells[k] && /_/.test(x.cells[k]));
-      if(d){ s[d.key] = 'Cairo_01_000_Previous site' + SEP; LS.set('seen2:' + k, s); }
+      if(d){ s[d.key] = 'Cairo_01_000_Previous site' + SEP; LS.set(seenKey(k), s); }
     }
   });
 }
 function changesFor(k){
-  const seen = LS.get('seen2:' + k, null), out = {}, today = todayKey(), f = sigFor(k);
+  const seen = LS.get(seenKey(k), null), out = {}, today = todayKey(), f = sigFor(k);
   if(!seen) return out;
   data.days.forEach(d => { if(d.key >= today){ const now = f(d), was = seen[d.key] || ''; if(now !== was) out[d.key] = was; } });
   return out;
@@ -403,21 +440,31 @@ function wasLine(e, d){
 }
 
 /* ---------- state ---------- */
-let data = null, error = '', online = true, loadedAt = 0;
+let full = null, quarters = [], qSel = '', data = null, error = '', online = true, loadedAt = 0;
 let weekKey = null, page = LS.get('page', 'plan'), sel = LS.get('sel', ''), view = LS.get('view', 'upcoming'), scrollToday = false;
 
 function setStatus(text, bad){ const s = $('#status'); s.textContent = text; s.className = bad ? 'offline' : ''; }
+function useQuarter(){
+  if(!full){ data = null; quarters = []; return; }
+  quarters = quartersOf(full);
+  if(!quarters.some(q => q.id === qSel)){                       // open on the current quarter
+    const today = todayKey(), cur = qid(today);
+    qSel = (quarters.find(q => q.id === cur) || quarters.filter(q => q.days[0].key <= today).pop() || quarters[0]).id;
+  }
+  data = quarters.find(q => q.id === qSel);
+  seedSnapshots();
+}
 async function refresh(){
   if(locked) return;
   setStatus('Updating…');
   try{
-    data = await fetchPlan(); online = true; error = ''; loadedAt = Date.now();
-    data.fetchedAt = loadedAt; if(!preview) LS.set('cache', data);
+    full = await fetchPlan(); online = true; error = ''; loadedAt = Date.now();
+    full.fetchedAt = loadedAt; if(!preview) LS.set('cache', full);
   }catch(e){
     const c = preview ? null : LS.get('cache', null);
-    if(c){ data = c; online = false; } else { data = null; error = e.message || 'Unknown error'; }
+    if(c && c.days){ full = c; online = false; } else { full = null; error = e.message || 'Unknown error'; }
   }
-  if(data) seedSnapshots();
+  useQuarter();
   render();
 }
 
@@ -442,7 +489,13 @@ function items(text, today){
 }
 
 /* ---------- statistics (global, all teams together) ---------- */
-const zoneRegion = name => (Object.keys(C.zoneTargets || {}).find(r => r.toLowerCase() === name.toLowerCase())) || name;
+// zone totals: one list for every quarter, or a separate list per quarter, e.g. {"2026-Q4": {Giza: 12, ...}, "2027-Q1": {Giza: 14, ...}}
+function targetsFor(id){
+  const z = C.zoneTargets || {}, qs = Object.keys(z).filter(k => /^\d{4}-Q[1-4]$/.test(k)).sort();
+  if(!qs.length) return z;
+  return z[id] || z[qs.filter(k => k < id).pop()] || z[qs[0]];   // a quarter without its own list uses the closest earlier one
+}
+const zoneRegion = name => (Object.keys(targetsFor(data.id)).find(r => r.toLowerCase() === name.toLowerCase())) || name;
 function computeStats(){
   const today = todayKey(), zones = new Map(), special = {total: 0, done: 0, today: 0, items: []};
   data.days.forEach(d => data.teams.forEach(t => {
@@ -465,7 +518,7 @@ function computeStats(){
       } else if(!z.dates.includes(d.key)) z.dates.push(d.key);
     });
   }));
-  const targets = C.zoneTargets || {}, regions = {};
+  const targets = targetsFor(data.id), regions = {};
   const blank = target => ({target, planned: 0, done: 0, today: 0, left: [], doneList: []});
   Object.keys(targets).forEach(r => regions[r] = blank(targets[r]));
   let replanned = 0;
@@ -588,6 +641,8 @@ function renderTravel(list){
 
 function render(){
   $('#title').textContent = C.title; document.title = C.title;
+  const qs = $('#quarter'); qs.hidden = quarters.length < 2;
+  qs.replaceChildren(...quarters.map(q => el('option', {value: q.id}, qLabel(q.id)))); qs.value = qSel;
   const pills = $('#pills'), list = $('#list'), banner = $('#banner'), tools = $('#tools');
   [pills, list, banner, tools].forEach(n => n.replaceChildren());
   $('#preview').replaceChildren(preview ? el('p', {class:'preview'},
@@ -757,6 +812,7 @@ if(typeof location !== 'undefined' && /(^|[?&#])owner\b/.test(location.search + 
 
 /* ---------- wiring ---------- */
 $('#refresh').addEventListener('click', refresh);
+$('#quarter').addEventListener('change', e => { qSel = e.target.value; weekKey = null; useQuarter(); render(); });
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && Date.now() - loadedAt > 60000) refresh(); });
 setInterval(refresh, Math.max(1, C.refreshMinutes) * 60000);
 window.addEventListener('online', refresh);
